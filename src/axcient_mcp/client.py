@@ -132,3 +132,29 @@ class AxcientClient:
                     return value
         text = resp.text.strip()[:300]
         return text or f"Axcient returned {resp.status_code} with no body"
+
+
+class GeneratedClient:
+    """Adapter for spec-generated tools (tools/generated.py): one generic request.
+
+    GET is retried (429/5xx/network) through the shared client. Every other method is sent
+    exactly once, so a write can never run twice; a 429/5xx on a write is reported.
+    """
+
+    def __init__(self, client: AxcientClient) -> None:
+        self._client = client
+
+    async def request(self, method: str, path: str, *, params=None, json_body=None, headers=None, **_unused: Any) -> Any:
+        if not path.startswith("/"):
+            raise AxcientApiError(400, "Invalid path")
+        c = self._client
+        if method == "GET":
+            return await c.get(path, params)
+        try:
+            resp = await _get_http_client().request(
+                method, f"{BASE_URL}{path}", headers={**c._headers(), **(headers or {})},  # noqa: SLF001 - same package
+                params={k: v for k, v in (params or {}).items() if v is not None}, json=json_body,
+            )
+        except httpx.RequestError as exc:
+            raise AxcientApiError(0, f"Could not reach Axcient: {type(exc).__name__}") from exc
+        return c._handle(resp)  # noqa: SLF001
