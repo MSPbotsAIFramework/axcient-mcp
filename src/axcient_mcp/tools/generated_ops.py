@@ -1,5 +1,9 @@
 """Generated from the vendor OpenAPI spec by t725 gen_tools.py. Do not edit by hand."""
 SPEC_VERSION = '0.3.1 (community x360Recover.yaml, adamburley/AxcientAPI; Axcient official portal needs login)'
+# No live vendor account has called these tools yet; their descriptions say so.
+UNTESTED = True
+# Response keys never returned: the D2C agent token and generic secret names.
+DROP_FIELDS = ('token_id', 'token', 'password', 'secret', 'api_key', 'apikey')
 OPS = [{'name': 'axcient_get_vault_by_id',
   'method': 'GET',
   'path': '/vault/{vault_id}',
@@ -62,7 +66,7 @@ OPS = [{'name': 'axcient_get_vault_by_id',
   'method': 'POST',
   'path': '/vault/{vault_id}/threshold/connectivity',
   'cls': 'write',
-  'summary': 'Allows to set vault threshold by vault ID. This request allows to change all available vault thresholds.',
+  'summary': 'Allows to set vault threshold by vault ID. This request allows to change all available vault thresholds. Replaces the vault connectivity-alert threshold; sending the same value again changes nothing more; undo by setting the old value.',
   'params': [{'py': 'vault_id',
               'wire': 'vault_id',
               'loc': 'path',
@@ -458,4 +462,15 @@ OPS = [{'name': 'axcient_get_vault_by_id',
              'by auth data',
   'params': [],
   'body': None,
-  'oid': 'get_organization'}]
+  'oid': 'get_organization'},
+ {'name': 'axcient_get_d2c_agent_token_by_client_and_vault_ids',
+  'method': 'POST',
+  'path': '/client/{client_id}/vault/{vault_id}/d2c_agent',
+  'cls': 'high_risk',
+  'summary': 'Issues a D2C agent token for a vault of a client (used to register a new device). The token is withheld from the answer. Creates a new token in Axcient and cannot be undone from here.',
+  'params': [{'py': 'client_id', 'wire': 'client_id', 'loc': 'path', 'req': True, 'type': 'integer', 'item': None, 'enum': None,
+              'csv': False, 'desc': 'The ID of the client of the organization.'},
+             {'py': 'vault_id', 'wire': 'vault_id', 'loc': 'path', 'req': True, 'type': 'integer', 'item': None, 'enum': None,
+              'csv': False, 'desc': 'The ID of the vault.'}],
+  'body': None,
+  'oid': 'get_d2c_agent_token_by_client_and_vault_ids'}]

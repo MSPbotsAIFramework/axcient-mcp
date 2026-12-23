@@ -52,9 +52,12 @@ class AxcientApiError(Exception):
     errors.py) — it never propagates out of a tool handler.
     """
 
-    def __init__(self, status_code: int, message: str):
+    def __init__(self, status_code: int, message: str, *, refused: bool | None = None, retryable: bool | None = None):
         self.status_code = status_code
         self.message = message
+        # refused: True when Axcient is known not to have changed anything; retryable: overrides the status default
+        self.refused = refused
+        self.retryable = retryable
         super().__init__(f"Axcient API error {status_code}: {message}")
 
 
@@ -156,5 +159,30 @@ class GeneratedClient:
                 params={k: v for k, v in (params or {}).items() if v is not None}, json=json_body,
             )
         except httpx.RequestError as exc:
-            raise AxcientApiError(0, f"Could not reach Axcient: {type(exc).__name__}") from exc
+            sent = not isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout))
+            if sent:
+                raise AxcientApiError(0, "Result unknown: no answer from Axcient. The change may already have been carried out. "
+                                      "Check in Axcient first; do not run it again before that.",
+                                      refused=False, retryable=False) from exc
+            raise AxcientApiError(0, "Could not connect to Axcient. The request was not sent.", refused=True, retryable=False) from exc
+        code = resp.status_code
+        if code == 429:
+            raise AxcientApiError(429, "Not carried out: Axcient is rate limiting. Wait a moment, then send it again.",
+                                  refused=True, retryable=True)
+        if code >= 500 or code == 408 or 300 <= code < 400:
+            raise AxcientApiError(code, f"Result unknown: Axcient answered HTTP {code}. The change may already have been "
+                                  "carried out. Check in Axcient first; do not run it again before that.",
+                                  refused=False, retryable=False)
+        if code < 400 and code != 204:  # a change is confirmed only by a clear JSON answer
+            try:
+                resp.json()
+            except ValueError:
+                raise AxcientApiError(code, f"Result unknown: Axcient answered HTTP {code} without a JSON body. The change may "
+                                      "already have been carried out. Check in Axcient first; do not run it again before that.",
+                                      refused=False, retryable=False) from None
+        if code >= 400:
+            try:
+                raise AxcientApiError(code, c._extract_message(resp.json(), resp), refused=True, retryable=False)  # noqa: SLF001
+            except ValueError:
+                raise AxcientApiError(code, c._extract_message(None, resp), refused=True, retryable=False) from None  # noqa: SLF001
         return c._handle(resp)  # noqa: SLF001

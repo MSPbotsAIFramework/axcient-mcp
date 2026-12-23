@@ -247,7 +247,7 @@ async def test_error_envelope(name):
                 return_value=httpx.Response(status, json={"message": "boom"}))
             data = json.loads(_text(await app.call_tool(name, _args(op))))
         assert data["error"]["code"] == code and data["error"]["http_status"] == status
-        assert data["error"]["retryable"] is (status != 404 and (op["method"] == "GET" or False) and op["cls"] not in ("write", "high_risk"))
+        assert data["error"]["retryable"] is (status == 429 or (status == 500 and op["method"] == "GET"))
 
 
 @pytest.mark.asyncio
@@ -311,3 +311,26 @@ async def test_default_registration_hides_gated_tools():
     G.register(app, FACTORY)  # no grant gate -> nothing generated is visible (reads included)
     names = set(await _names(app))
     assert names == set()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status,known", [(302, False), (502, False), (200, False)])
+async def test_write_outcome_unknown(status, known):
+    op = BY["axcient_set_threshold_by_vault_id"]
+    app = _app()
+    with respx.mock() as mock:
+        content = b"not json" if status == 200 else b"{}"
+        mock.route(method="POST", path=_expected_path(op)).mock(return_value=httpx.Response(status, content=content))
+        data = json.loads(_text(await app.call_tool(op["name"], _args(op))))
+    assert data["error"]["retryable"] is False
+    assert "may already" in data["error"]["message"] or "Verify" in data["error"]["message"]
+
+
+@pytest.mark.asyncio
+async def test_token_never_returned():
+    op = BY["axcient_get_d2c_agent_token_by_client_and_vault_ids"]
+    app = _app()
+    with respx.mock() as mock:
+        mock.route(method="POST", path=_expected_path(op)).mock(return_value=httpx.Response(201, json={"token_id": "SECRET123", "ok": 1}))
+        text = _text(await app.call_tool(op["name"], _args(op)))
+    assert "SECRET123" not in text
