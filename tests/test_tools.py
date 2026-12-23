@@ -172,3 +172,65 @@ async def test_set_vault_connectivity_threshold_sends_posted_body():
     body = json.loads(_result_text(result))
     assert body == {"value": 15, "enabled": True, "overridden": True}
     assert json.loads(route.calls.last.request.content) == {"value": 15, "enabled": True}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status,body", [(500, b"{}"), (502, b"x"), (302, b""), (200, b""), (200, b"<html>")])
+@respx.mock
+async def test_old_threshold_write_unknown_outcome_is_not_retryable(status, body):
+    """The hand-written setter is sent once; an unclear outcome says it may already have run and is not retryable."""
+    route = respx.post(f"{BASE_URL}/vault/7/threshold/connectivity").mock(return_value=Response(status, content=body))
+    mcp = create_mcp_server(Settings())
+    token = _api_key_var.set("a-key")
+    try:
+        result = await mcp.call_tool(
+            "axcient_set_vault_connectivity_threshold", {"vault_id": 7, "value": 15, "enabled": True}
+        )
+    finally:
+        _api_key_var.reset(token)
+    err = json.loads(_result_text(result))["error"]
+    assert route.call_count == 1
+    assert err["retryable"] is False and "may already" in err["message"]
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_old_threshold_write_429_is_retryable_and_not_run():
+    route = respx.post(f"{BASE_URL}/vault/7/threshold/connectivity").mock(return_value=Response(429, json={"message": "slow"}))
+    mcp = create_mcp_server(Settings())
+    token = _api_key_var.set("a-key")
+    try:
+        result = await mcp.call_tool(
+            "axcient_set_vault_connectivity_threshold", {"vault_id": 7, "value": 15, "enabled": True}
+        )
+    finally:
+        _api_key_var.reset(token)
+    err = json.loads(_result_text(result))["error"]
+    assert route.call_count == 1 and err["retryable"] is True and "Not carried out" in err["message"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status,body", [(301, b""), (408, b"{}"), (200, b"<html>")])
+@respx.mock
+async def test_old_threshold_write_unknown_outcome_code(status, body):
+    respx.post(f"{BASE_URL}/vault/7/threshold/connectivity").mock(return_value=Response(status, content=body))
+    mcp = create_mcp_server(Settings())
+    token = _api_key_var.set("a-key")
+    try:
+        result = await mcp.call_tool("axcient_set_vault_connectivity_threshold", {"vault_id": 7, "value": 1, "enabled": True})
+    finally:
+        _api_key_var.reset(token)
+    assert json.loads(_result_text(result))["error"]["code"] == "upstream_error"
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_error_body_never_echoes_token():
+    respx.post(f"{BASE_URL}/vault/7/threshold/connectivity").mock(return_value=Response(400, content=b'{"x":1,"token_id":"SECRET"}'))
+    mcp = create_mcp_server(Settings())
+    token = _api_key_var.set("a-key")
+    try:
+        result = await mcp.call_tool("axcient_set_vault_connectivity_threshold", {"vault_id": 7, "value": 1, "enabled": True})
+    finally:
+        _api_key_var.reset(token)
+    assert "SECRET" not in _result_text(result)

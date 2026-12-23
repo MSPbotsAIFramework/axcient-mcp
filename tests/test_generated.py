@@ -118,8 +118,6 @@ def _args(op):
     a = {p["py"]: _val(p) for p in op["params"]}
     if op["body"]:
         a["body"] = _body(op)
-    if op["cls"] in ("write", "high_risk"):
-        a["confirm"] = True
     return a
 
 
@@ -225,11 +223,7 @@ async def test_gating_and_meta(name):
     with respx.mock(assert_all_called=False) as mock:
         route = mock.route().mock(return_value=httpx.Response(200, json={}))
         assert "unauthorized" in _text(await app.call_tool(name, _args(op)))
-        app2 = _app(grant=lambda n: n == name)
-        if op["cls"] in ("write", "high_risk"):
-            a = _args(op)
-            a["confirm"] = False
-            assert "invalid_argument" in _text(await app2.call_tool(name, a))
+        assert "confirm" not in {p["py"] for p in op["params"]}
         # grant for a different tool must not unlock this one
         app3 = _app(grant=lambda n: n != name)
         assert "unauthorized" in _text(await app3.call_tool(name, _args(op)))
@@ -326,11 +320,31 @@ async def test_write_outcome_unknown(status, known):
     assert "may already" in data["error"]["message"] or "Verify" in data["error"]["message"]
 
 
+TOKEN = "axcient_get_d2c_agent_token_by_client_and_vault_ids"
+
+
 @pytest.mark.asyncio
-async def test_token_never_returned():
-    op = BY["axcient_get_d2c_agent_token_by_client_and_vault_ids"]
+async def test_token_only_in_its_own_tool():
+    op = BY[TOKEN]
     app = _app()
+    desc = (await _get_tool(app, TOKEN)).description
+    assert desc.startswith("Returns a password / secret in plain text")
     with respx.mock() as mock:
         mock.route(method="POST", path=_expected_path(op)).mock(return_value=httpx.Response(201, json={"token_id": "SECRET123", "ok": 1}))
-        text = _text(await app.call_tool(op["name"], _args(op)))
+        assert "SECRET123" in _text(await app.call_tool(TOKEN, _args(op)))
+    other = BY["axcient_get_device_by_id_org_level"]
+    with respx.mock() as mock:
+        mock.route(method="GET", path=_expected_path(other)).mock(
+            return_value=httpx.Response(200, json={"id": 1, "token_id": "SECRET123", "agent": {"token": "SECRET123"}}))
+        text = _text(await app.call_tool(other["name"], _args(other)))
     assert "SECRET123" not in text
+
+
+@pytest.mark.asyncio
+async def test_token_not_in_errors():
+    op = BY[TOKEN]
+    app = _app()
+    with respx.mock() as mock:
+        mock.route(method="POST", path=_expected_path(op)).mock(return_value=httpx.Response(502, json={"token_id": "SECRET123"}))
+        text = _text(await app.call_tool(TOKEN, _args(op)))
+    assert "SECRET123" not in text and json.loads(text)["error"]["retryable"] is False

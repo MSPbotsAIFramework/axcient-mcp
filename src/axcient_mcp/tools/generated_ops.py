@@ -2,7 +2,7 @@
 SPEC_VERSION = '0.3.1 (community x360Recover.yaml, adamburley/AxcientAPI; Axcient official portal needs login)'
 # No live vendor account has called these tools yet; their descriptions say so.
 UNTESTED = True
-# Response keys never returned: the D2C agent token and generic secret names.
+# Response keys withheld from every tool except the one made to hand out the D2C agent token.
 DROP_FIELDS = ('token_id', 'token', 'password', 'secret', 'api_key', 'apikey')
 OPS = [{'name': 'axcient_get_vault_by_id',
   'method': 'GET',
@@ -467,7 +467,7 @@ OPS = [{'name': 'axcient_get_vault_by_id',
   'method': 'POST',
   'path': '/client/{client_id}/vault/{vault_id}/d2c_agent',
   'cls': 'high_risk',
-  'summary': 'Issues a D2C agent token for a vault of a client (used to register a new device). The token is withheld from the answer. Creates a new token in Axcient and cannot be undone from here.',
+  'summary': 'Issues a D2C agent token for a vault of a client (used to register a new device).',
   'params': [{'py': 'client_id', 'wire': 'client_id', 'loc': 'path', 'req': True, 'type': 'integer', 'item': None, 'enum': None,
               'csv': False, 'desc': 'The ID of the client of the organization.'},
              {'py': 'vault_id', 'wire': 'vault_id', 'loc': 'path', 'req': True, 'type': 'integer', 'item': None, 'enum': None,
