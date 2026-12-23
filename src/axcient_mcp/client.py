@@ -19,6 +19,7 @@ does not (see docs/tickets/PRD-21270.md "Decisions made by DEV01").
 """
 
 import asyncio
+import re
 from typing import Any
 
 import httpx
@@ -52,9 +53,12 @@ class AxcientApiError(Exception):
     errors.py) — it never propagates out of a tool handler.
     """
 
-    def __init__(self, status_code: int, message: str):
+    def __init__(self, status_code: int, message: str, *, refused: bool | None = None, retryable: bool | None = None):
         self.status_code = status_code
         self.message = message
+        # refused: True when Axcient is known not to have changed anything; retryable: overrides the status default
+        self.refused = refused
+        self.retryable = retryable
         super().__init__(f"Axcient API error {status_code}: {message}")
 
 
@@ -71,7 +75,45 @@ class AxcientClient:
         return await self._request("GET", path, params=params)
 
     async def post(self, path: str, json_body: Any = None) -> Any:
-        return await self._request("POST", path, json_body=json_body)
+        # a POST changes data: sent once, never retried
+        return await self.send_once("POST", path, json_body=json_body)
+
+    async def send_once(self, method: str, path: str, *, params=None, json_body=None, headers=None) -> Any:
+        """Send a change exactly once (no retry, no redirect) and report an unclear outcome as unknown."""
+        try:
+            resp = await _get_http_client().request(
+                method, f"{BASE_URL}{path}", headers={**self._headers(), **(headers or {})},
+                params={k: v for k, v in (params or {}).items() if v is not None}, json=json_body, follow_redirects=False,
+            )
+        except httpx.RequestError as exc:
+            sent = not isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout))
+            if sent:
+                raise AxcientApiError(0, "Result unknown: no answer from Axcient. The change may already have been carried out. "
+                                      "Check in Axcient first; do not run it again before that.",
+                                      refused=False, retryable=False) from exc
+            raise AxcientApiError(0, "Could not connect to Axcient. The request was not sent.", refused=True, retryable=False) from exc
+        code = resp.status_code
+        if code == 429:
+            raise AxcientApiError(429, "Not carried out: Axcient is rate limiting. Wait a moment, then send it again.",
+                                  refused=True, retryable=True)
+        if code >= 500 or code == 408 or 300 <= code < 400:
+            raise AxcientApiError(code, f"Result unknown: Axcient answered HTTP {code}. The change may already have been "
+                                  "carried out. Check in Axcient first; do not run it again before that.",
+                                  refused=False, retryable=False)
+        if code < 400 and code != 204:  # a change is confirmed only by a clear JSON answer
+            try:
+                resp.json()
+            except ValueError:
+                raise AxcientApiError(code, f"Result unknown: Axcient answered HTTP {code} without a JSON body. The change may "
+                                      "already have been carried out. Check in Axcient first; do not run it again before that.",
+                                      refused=False, retryable=False) from None
+        if code >= 400:
+            try:
+                body = resp.json()
+            except ValueError:
+                body = None
+            raise AxcientApiError(code, self._extract_message(body, resp), refused=True, retryable=False)
+        return self._handle(resp)
 
     async def _request(
         self,
@@ -131,4 +173,24 @@ class AxcientClient:
                 if isinstance(value, str) and value:
                     return value
         text = resp.text.strip()[:300]
+        if re.search(r"token", text, re.IGNORECASE):  # a raw body may echo an agent token; never repeat it
+            text = ""
         return text or f"Axcient returned {resp.status_code} with no body"
+
+
+class GeneratedClient:
+    """Adapter for spec-generated tools (tools/generated.py): one generic request.
+
+    GET is retried (429/5xx/network) through the shared client. Every other method is sent
+    exactly once, so a write can never run twice; a 429/5xx on a write is reported.
+    """
+
+    def __init__(self, client: AxcientClient) -> None:
+        self._client = client
+
+    async def request(self, method: str, path: str, *, params=None, json_body=None, headers=None, **_unused: Any) -> Any:
+        if not path.startswith("/"):
+            raise AxcientApiError(400, "Invalid path")
+        if method == "GET":
+            return await self._client.get(path, params)
+        return await self._client.send_once(method, path, params=params, json_body=json_body, headers=headers)

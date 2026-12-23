@@ -53,6 +53,10 @@ def error_envelope(code: str, message: str, retryable: bool) -> str:
 
 def to_envelope(exc: AxcientApiError) -> str:
     code, retryable = classify_status(exc.status_code)
+    if exc.retryable is not None:
+        retryable = exc.retryable
+    if exc.refused is False:  # outcome unknown: not an argument problem
+        code = "upstream_error"
     return error_envelope(code, exc.message, retryable)
 
 
